@@ -141,14 +141,29 @@ test("catalog review and export stay in the browser", async (t) => {
   untouched.drawText("Unchanged page", { x: 30, y: 700, font, size: 12 });
   const fixtureBytes = Buffer.from(await fixture.save({ useObjectStreams: false }));
   const before = await readText(fixtureBytes);
-  const startReview = async (csv) => {
+  const resetWorkspace = async () => {
     await page.getByRole("button", { name: "Start over" }).click();
+    // Reset waits for the previous PDF worker to finish tearing down. Unlike a
+    // user's file picker, setInputFiles can dispatch changes to hidden or inert
+    // inputs, so synchronize with the actual ready-to-upload state first.
+    await page.getByRole("heading", { name: "Add your files" }).waitFor();
+    await page.locator("#editor:not([inert])").waitFor({ state: "visible" });
+    await page.locator("#busy").waitFor({ state: "hidden" });
+    assert.equal(await page.locator("#continue").isEnabled(), false);
+    assert.equal(await page.locator("#pdf-input").inputValue(), "");
+    assert.equal(await page.locator("#csv-input").inputValue(), "");
+  };
+  const startReview = async (csv) => {
+    await resetWorkspace();
     await page.locator("#pdf-input").setInputFiles({
       name: "two-column.pdf", mimeType: "application/pdf", buffer: fixtureBytes,
     });
     await page.locator("#csv-input").setInputFiles({
       name: "two-column.csv", mimeType: "text/csv", buffer: Buffer.from(csv),
     });
+    assert.equal(await page.locator("#pdf-name").textContent(), "two-column.pdf");
+    assert.equal(await page.locator("#csv-name").textContent(), "two-column.csv");
+    assert.equal(await page.locator("#continue").isEnabled(), true);
     await page.getByRole("button", { name: "Continue" }).click();
     await page.getByRole("button", { name: "Check changes", exact: true }).click();
   };
@@ -215,8 +230,7 @@ test("catalog review and export stay in the browser", async (t) => {
     ]),
     ["", 0, 0],
   );
-  await page.getByRole("button", { name: "Start over" }).click();
-  await page.getByRole("heading", { name: "Add your files" }).waitFor();
+  await resetWorkspace();
   assert.equal(await page.locator("#pdf-download").getAttribute("href"), null);
   assert.equal(await page.locator("#review-download").getAttribute("href"), null);
   assert.deepEqual(violations, []);
