@@ -203,12 +203,14 @@ function checkRows(fromMapping = false) {
   work("Checking product codes and prices…", async () => {
     if (fromMapping) {
       state.choices = new Map();
+      state.skipped = [];
       const left = state.sheet.headers.indexOf("price_left");
       const right = state.sheet.headers.indexOf("price_right");
-      state.rows = state.sheet.rows.map((row) => {
+      state.rows = state.sheet.rows.map((row, index) => {
         const values = Object.fromEntries(
           fields.map((field, i) => [field, row[state.mapping[i]].trim()]),
         );
+        values.record = index + 1;
         if (row[left]?.trim() || row[right]?.trim()) {
           values.left = row[left]?.trim() ? Number(row[left]) : NaN;
           values.right = row[right]?.trim() ? Number(row[right]) : NaN;
@@ -221,6 +223,7 @@ function checkRows(fromMapping = false) {
       state.pages,
       state.rows,
       state.choices,
+      state.skipped.map((row) => row.sku),
     );
     state.dirty = false;
     state.selected = state.results.findIndex((row) => row.status !== "ready");
@@ -246,7 +249,7 @@ function renderRows() {
   const ready = state.results.filter((row) => row.status === "ready").length;
   $("#summary").textContent = state.dirty
     ? "Changes need checking."
-    : `${ready} of ${state.results.length} changes ready`;
+    : `${ready} of ${state.results.length} changes ready${state.skipped.length ? ` · ${state.skipped.length} skipped` : ""}`;
   $("#verify").disabled = state.dirty || ready !== state.results.length;
   $("#flagged").disabled = ready === state.results.length;
   const body = $("#changes");
@@ -328,9 +331,43 @@ function renderRows() {
     label.append(select);
     detail.append(label);
   }
+  if (selected?.needsBounds && selected.page !== null) {
+    const row = state.rows[selected.index];
+    const items = state.pages[selected.page].items;
+    const options = element("select");
+    options.setAttribute("aria-label", "Price field to bound");
+    options.add(new Option("Choose the intended field", ""));
+    for (const index of selected.boundsCandidates) {
+      const item = items[index];
+      const left = item.transform[4];
+      const right = left + item.width;
+      options.add(new Option(`${item.str} · ${left.toFixed(1)}–${right.toFixed(1)} pt`, index));
+    }
+    const apply = element("button", "Use selected price bounds", "quiet");
+    apply.disabled = true;
+    options.addEventListener("change", () => {
+      apply.disabled = options.value === "";
+    });
+    apply.addEventListener("click", () => {
+      if (state.dirty) return showError(new Error("Check your edits before setting price bounds."));
+      if (options.value === "") return;
+      const item = items[Number(options.value)];
+      row.left = Math.max(0, item.transform[4] - 0.01);
+      row.right = item.transform[4] + item.width + 0.01;
+      state.choices.delete(selected.index);
+      checkRows();
+    });
+    detail.append(element("p", "Check the highlighted fields against the product code; then choose the intended field below."), options, apply);
+  }
   if (selected && state.rows.length > 1 && selected.status !== "ready") {
     const remove = element("button", "Skip this change", "quiet");
     remove.addEventListener("click", () => {
+      if (state.dirty) return showError(new Error("Check your edits before skipping a change."));
+      state.skipped.push({
+        ...state.rows[selected.index],
+        page: selected.page,
+        reason: selected.reason,
+      });
       state.rows.splice(selected.index, 1);
       state.choices = new Map(
         [...state.choices].flatMap(([key, value]) =>
@@ -362,7 +399,8 @@ async function preview() {
   const row = state.results[state.selected];
   if (row?.page !== state.page) return;
   const positions =
-    row.position === undefined ? (row.candidates ?? []) : [row.position];
+    row.needsBounds ? row.boundsCandidates :
+      row.position === undefined ? (row.candidates ?? []) : [row.position];
   for (const index of positions) {
     const item = items[index];
     const [, , , height, x, y] = item.transform;
@@ -455,8 +493,26 @@ $("#verify").addEventListener("click", () =>
       "text/csv;charset=utf-8",
       basename + "-changes.csv",
     );
+    const reviewLog = [
+      ...state.results.map((row) => ({ ...row, status: "applied", reason: "Verified" })),
+      ...state.skipped.map((row) => ({ ...row, status: "skipped" })),
+    ].sort((a, b) => a.record - b.record).map((row) => ({
+      record: row.record,
+      sku: row.sku,
+      old_price: row.old,
+      new_price: row.next,
+      page: row.page == null ? "" : row.page + 1,
+      status: row.status,
+      reason: row.reason ?? "",
+    }));
+    linkDownload(
+      "#review-download",
+      globalThis.Papa.unparse(reviewLog, { escapeFormulae: true }),
+      "text/csv;charset=utf-8",
+      basename + "-review.csv",
+    );
     $("#result-summary").textContent =
-      `${rows.length} verified ${rows.length === 1 ? "change" : "changes"} across ${state.pages.length} ${state.pages.length === 1 ? "page" : "pages"}.`;
+      `${rows.length} verified ${rows.length === 1 ? "change" : "changes"} across ${state.pages.length} ${state.pages.length === 1 ? "page" : "pages"}. ${state.skipped.length} skipped. The review log includes every record.`;
     go("done");
   }),
 );
@@ -481,7 +537,7 @@ $("#reset").addEventListener("click", () =>
     $("#canvas").width = $("#canvas").height = 0;
     $("#row-detail").replaceChildren();
     $("#result-summary").textContent = "";
-    for (const selector of ["#pdf-download", "#report-download"]) {
+    for (const selector of ["#pdf-download", "#report-download", "#review-download"]) {
       $(selector).removeAttribute("href");
       $(selector).removeAttribute("download");
     }

@@ -6,7 +6,7 @@
 
 A finished catalog is a designed PDF. The new prices live in a spreadsheet. Priceleaf writes those prices into the PDF and leaves the rest of the page alone. It runs in the browser. The catalog and the price sheet stay in the tab.
 
-You bring the PDF and a CSV with a product code, the current price, and the new price. Priceleaf finds that code on the page and replaces the price in the original font, at the original position. You then download two files. The updated PDF is the catalog. The CSV is a change report: product code, old price, new price, and page number.
+You bring the PDF and a CSV with a product code, the current price, and the new price. Priceleaf finds that code on the page and replaces the price in the original font, at the original position. You can download the updated PDF, a changes-only CSV (product code, old price, new price, and page number), and a review log listing every record, whether it was applied or skipped, and the reason.
 
 ## Why a new document is the wrong result
 
@@ -22,8 +22,8 @@ The PDF looks like your catalog because it is your catalog. A longer price is no
 
 1. Choose a text-based catalog PDF and a CSV, or open the built-in example.
 2. Match the product code, current price, and new price columns.
-3. Review the changes next to the page. Correct a flagged row, choose the intended price when several match, or skip the row.
-4. Download the updated PDF and the CSV report.
+3. Review the changes next to the page. Correct a flagged row, choose the intended price field when the layout is ambiguous, or skip the row.
+4. Download the updated PDF, the CSV change report, and the review log for reconciliation. Record numbers in the review log refer to the original data records, excluding the header. Changing the column mapping restarts the review.
 
 ## Files it accepts
 
@@ -40,7 +40,7 @@ NL-002,12.00,14.00
 NL-003,8.50,9.25
 ```
 
-When the same price appears more than once on a row, add `price_left` and `price_right` in PDF points. Those are the horizontal edges of the price you want changed.
+When multiple price fields share a horizontal baseline, Priceleaf cannot safely infer that a single old-price match belongs to your product. It flags the record unless you explicitly select the intended field or supply unambiguous `price_left` and `price_right` values in PDF points. Those are the horizontal edges of the price you want changed. It will not match across a neighboring product code known from the sheet, even if that product was skipped. Always confirm the selected field in the preview, especially when not all catalog codes appear in the sheet.
 
 ## Develop
 

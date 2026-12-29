@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { chromium } from "@playwright/test";
+import { PDFDocument, StandardFonts } from "pdf-lib";
 
 const root = resolve("build/priceleaf-web/public");
 const config = JSON.parse(await readFile("site.vercel.json", "utf8"));
@@ -113,6 +114,99 @@ test("catalog review and export stay in the browser", async (t) => {
   ]);
   const report = await readFile(await reportDownload.path(), "utf8");
   assert.match(report, /NL-001,12\.00,13\.50,1/);
+
+  // The original and revised output are inspected independently of the app's
+  // verification result: compare every rendered text item against expectations.
+  const readText = async (bytes) => page.evaluate(async (data) => {
+    const { openPDF, indexPDF } = await import("/pdf.mjs");
+    const pdf = await openPDF(Uint8Array.from(data));
+    try {
+      return (await indexPDF(pdf)).map(({ items }) => items.map((item) => ({
+        text: item.str.trim(), x: item.transform[4], y: item.transform[5],
+      })));
+    } finally {
+      await pdf.loadingTask.destroy();
+    }
+  }, [...bytes]);
+  const fixture = await PDFDocument.create();
+  const font = await fixture.embedFont(StandardFonts.Helvetica);
+  const catalogPage = fixture.addPage([600, 800]);
+  const untouched = fixture.addPage([600, 800]);
+  for (const [text, x, y] of [
+    ["SKU-A", 30, 700], ["17.00", 145, 700],
+    ["SKU-B", 300, 700], ["12.00", 450, 700],
+    ["SKU-C", 30, 600], ["22.00", 145, 600],
+    ["SKU-D", 30, 500], ["4.00", 145, 500], ["In stock", 180, 500],
+  ]) catalogPage.drawText(text, { x, y, font, size: 12 });
+  untouched.drawText("Unchanged page", { x: 30, y: 700, font, size: 12 });
+  const fixtureBytes = Buffer.from(await fixture.save({ useObjectStreams: false }));
+  const before = await readText(fixtureBytes);
+  const startReview = async (csv) => {
+    await page.getByRole("button", { name: "Start over" }).click();
+    await page.locator("#pdf-input").setInputFiles({
+      name: "two-column.pdf", mimeType: "application/pdf", buffer: fixtureBytes,
+    });
+    await page.locator("#csv-input").setInputFiles({
+      name: "two-column.csv", mimeType: "text/csv", buffer: Buffer.from(csv),
+    });
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: "Check changes", exact: true }).click();
+  };
+  const exportFile = async () => {
+    await page.getByRole("button", { name: "Verify and prepare PDF" }).click();
+    await page.getByRole("heading", { name: "Your catalog is ready" }).waitFor();
+    const [result] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("link", { name: "Download verified PDF" }).click(),
+    ]);
+    return readText(await readFile(await result.path()));
+  };
+  // Regression: B is NOT in the sheet. A's stale old price matches B alone;
+  // the app must not silently identify B as A (even when the price is unique).
+  await startReview("sku,old_price,new_price\nSKU-A,12.00,13.50\nSKU-C,22.00,23.50\n");
+  await page.getByText("1 of 2 changes ready").waitFor();
+  await page.getByText(/Multiple price fields share this baseline/).waitFor();
+  assert.equal(await page.locator("#verify").isEnabled(), false);
+  await page.getByRole("button", { name: "Skip this change" }).click();
+  await page.getByText("1 of 1 changes ready · 1 skipped").waitFor();
+  const expected = structuredClone(before);
+  expected[0].find((item) => item.text === "22.00").text = "23.50";
+  assert.deepEqual(await exportFile(), expected);
+  const [reviewDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: "Download review log" }).click(),
+  ]);
+  const reviewCsv = await readFile(await reviewDownload.path(), "utf8");
+  assert.match(reviewCsv, /1,SKU-A,12\.00,13\.50,1,skipped,Multiple price fields share this baseline/);
+  assert.match(reviewCsv, /2,SKU-C,22\.00,23\.50,1,applied,Verified/);
+  await page.getByText(/1 skipped\. The review log includes every record/).waitFor();
+
+  // Explicit bounds restore the valid operation and preserve the other column.
+  await startReview("sku,old_price,new_price,price_left,price_right\nSKU-A,17.00,18.00,140,210\n");
+  await page.getByText("1 of 1 changes ready").waitFor();
+  const bounded = structuredClone(before);
+  bounded[0].find((item) => item.text === "17.00").text = "18.00";
+  assert.deepEqual(await exportFile(), bounded);
+
+  // A supplied bound is not permission to cross a known neighboring SKU.
+  await startReview("sku,old_price,new_price,price_left,price_right\nSKU-A,12.00,13.50,440,500\nSKU-B,12.00,14.00,440,500\n");
+  await page.getByText("1 of 2 changes ready").waitFor();
+  assert.equal(await page.locator("#verify").isEnabled(), false);
+
+  // Export must still refuse text that no longer fits in its original space.
+  await startReview("sku,old_price,new_price\nSKU-D,4.00,1234567.00\n");
+  await page.getByText("1 of 1 changes ready").waitFor();
+  await page.getByRole("button", { name: "Verify and prepare PDF" }).click();
+  await page.getByText("A new price does not fit in its original space.").waitFor();
+  assert.equal(await page.locator("#pdf-download").getAttribute("href"), null);
+
+  // Same operation with explicit visual selection rather than editing the CSV.
+  await startReview("sku,old_price,new_price\nSKU-A,17.00,18.00\n");
+  await page.getByText("0 of 1 changes ready").waitFor();
+  await page.getByRole("combobox", { name: "Price field to bound" }).selectOption({ label: await page.getByRole("option", { name: /^17\.00 ·/ }).textContent() });
+  await page.getByRole("button", { name: "Use selected price bounds" }).click();
+  await page.getByText("1 of 1 changes ready").waitFor();
+  assert.deepEqual(await exportFile(), bounded);
   assert.deepEqual(
     await page.evaluate(() => [
       document.cookie,
@@ -124,5 +218,6 @@ test("catalog review and export stay in the browser", async (t) => {
   await page.getByRole("button", { name: "Start over" }).click();
   await page.getByRole("heading", { name: "Add your files" }).waitFor();
   assert.equal(await page.locator("#pdf-download").getAttribute("href"), null);
+  assert.equal(await page.locator("#review-download").getAttribute("href"), null);
   assert.deepEqual(violations, []);
 });

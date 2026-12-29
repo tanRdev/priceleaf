@@ -347,7 +347,21 @@ function findCodes(items, code) {
   return matches;
 }
 
-export async function review(bytes, pages, rows, choices = new Map()) {
+const normalizedCode = (code) => code.trim().replace(/\s+/g, " ");
+
+function midpoint(group) {
+  const left = group[0].transform[4];
+  const last = group[group.length - 1];
+  return (left + last.transform[4] + last.width) / 2;
+}
+
+export async function review(
+  bytes,
+  pages,
+  rows,
+  choices = new Map(),
+  knownCodes = [],
+) {
   const document = await PDFDocument.load(bytes, {
     updateMetadata: false,
     throwOnInvalidObject: true,
@@ -355,7 +369,24 @@ export async function review(bytes, pages, rows, choices = new Map()) {
   inspectDocument(document);
   const streamCache = new Map();
   const codes = new Map();
-  rows.forEach((row) => codes.set(row.sku, (codes.get(row.sku) ?? 0) + 1));
+  rows.forEach((row) => {
+    const code = normalizedCode(row.sku);
+    codes.set(code, (codes.get(code) ?? 0) + 1);
+  });
+  // Cache every known SKU, including skipped records: a neighboring product
+  // remains a spatial boundary even when it will not be edited.
+  const locationsByCode = new Map();
+  const anchorsByPage = pages.map(() => []);
+  for (const code of new Set([...codes.keys(), ...knownCodes.map(normalizedCode)])) {
+    if (!code) continue;
+    const locations = pages.flatMap(({ items }, page) =>
+      findCodes(items, code).map((group) => ({ page, group })),
+    );
+    locationsByCode.set(code, locations);
+    locations.forEach(({ page, group }) => {
+      anchorsByPage[page].push({ code, group });
+    });
+  }
   return rows.map((row, index) => {
     const result = { ...row, index, status: "blocked", page: null };
     try {
@@ -365,14 +396,12 @@ export async function review(bytes, pages, rows, choices = new Map()) {
         !pricePattern.test(row.next)
       )
         fail("Enter a product code and two valid prices.");
-      if (codes.get(row.sku) > 1)
+      const code = normalizedCode(row.sku);
+      if (codes.get(code) > 1)
         fail("This product code appears more than once in the price sheet.");
       if (row.old === row.next)
         fail("The current and new prices are identical.");
-      const code = row.sku.replace(/\s+/g, " ");
-      const locations = pages.flatMap(({ items }, page) =>
-        findCodes(items, code).map((group) => ({ page, group })),
-      );
+      const locations = locationsByCode.get(code) ?? [];
       if (locations.length !== 1)
         fail(
           locations.length
@@ -398,20 +427,42 @@ export async function review(bytes, pages, rows, choices = new Map()) {
         fail("Check the price_left and price_right values.");
       if (b || c || a <= 0 || d <= 0)
         fail("This product code uses rotated text.");
-      const candidates = items.flatMap((item, i) => {
+      const sameBaseline = (item) => {
         const [ta, tb, tc, td, tx, ty] = item.transform;
-        return item.str.trim() === row.old &&
-          !group.includes(item) &&
-          (!hasBounds || (tx >= row.left && tx + item.width <= row.right)) &&
-          !tb &&
+        return !group.includes(item) && !tb &&
           !tc &&
           ta > 0 &&
           td > 0 &&
-          Math.abs(ty - y) <= Math.max(2, d * 0.35)
-          ? [i]
-          : [];
+          Math.abs(ty - y) <= Math.max(2, d * 0.35);
+      };
+      const ownCenter = midpoint(group);
+      const otherAnchors = anchorsByPage[page].filter(
+        (anchor) => anchor.code !== code && sameBaseline(anchor.group[0]),
+      );
+      const crossesAnotherSku = (item) => {
+        const target = item.transform[4] + item.width / 2;
+        return otherAnchors.some(({ group: neighbor }) => {
+          const center = midpoint(neighbor);
+          return center >= Math.min(ownCenter, target) &&
+            center <= Math.max(ownCenter, target);
+        });
+      };
+      const rowPrices = items.flatMap((item, i) =>
+        sameBaseline(item) && pricePattern.test(item.str.trim()) ? [i] : [],
+      );
+      result.boundsCandidates = rowPrices.filter((i) => !crossesAnotherSku(items[i]));
+      const oldPrices = rowPrices.filter((i) => items[i].str.trim() === row.old);
+      const candidates = oldPrices.filter((i) => {
+        const item = items[i];
+        const x = item.transform[4];
+        return !crossesAnotherSku(item) &&
+          (!hasBounds || (x >= row.left && x + item.width <= row.right));
       });
       result.candidates = candidates;
+      if (!hasBounds && rowPrices.length > 1 && candidates.length <= 1) {
+        result.needsBounds = true;
+        fail("Multiple price fields share this baseline. Set explicit price bounds for this product.");
+      }
       const position =
         candidates.length === 1 ? candidates[0] : choices.get(index);
       if (!candidates.includes(position))
