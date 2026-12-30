@@ -71,11 +71,20 @@ async function work(message, action) {
   }
 }
 
+function clearFile(kind) {
+  delete state.files[kind];
+  $("#" + kind + "-input").value = "";
+  $("#" + kind + "-name").textContent = "Drop a file or click to choose";
+  $("#" + kind + "-drop").classList.remove("chosen");
+  $("#continue").disabled = true;
+}
+
 function setFile(kind, file) {
   if (!file || state.busy) return;
   const valid = kind === "pdf" ? /\.pdf$/i : /\.(csv|tsv)$/i;
   const limit = kind === "pdf" ? 25 : 2;
   if (!valid.test(file.name) || !file.size || file.size > limit * 1024 * 1024) {
+    clearFile(kind);
     showError(
       new Error(
         `Choose a nonempty ${kind.toUpperCase()} file under ${limit} MiB.`,
@@ -543,12 +552,7 @@ $("#reset").addEventListener("click", () =>
     }
     $("#zoom").value = "1";
     $("#page-frame").style.width = "100%";
-    for (const kind of ["pdf", "csv"]) {
-      $("#" + kind + "-input").value = "";
-      $("#" + kind + "-name").textContent = "Drop a file or click to choose";
-      $("#" + kind + "-drop").classList.remove("chosen");
-    }
-    $("#continue").disabled = true;
+    for (const kind of ["pdf", "csv"]) clearFile(kind);
     $("#reset").hidden = true;
     go("files");
   }),

@@ -76,6 +76,28 @@ test("catalog review and export stay in the browser", async (t) => {
     await page.evaluate(() => document.documentElement.scrollWidth),
     390,
   );
+  // Replacing a selection with an invalid file must never silently reuse the
+  // previous catalog or price sheet. Keep the other valid selection intact.
+  const sampleFiles = {
+    pdf: "web/assets/example-catalog.pdf",
+    csv: "web/assets/price-template.csv",
+  };
+  for (const kind of ["pdf", "csv"]) {
+    const other = kind === "pdf" ? "csv" : "pdf";
+    await page.locator("#" + other + "-input").setInputFiles(sampleFiles[other]);
+    const input = page.locator("#" + kind + "-input");
+    await input.setInputFiles(sampleFiles[kind]);
+    assert.equal(await page.locator("#continue").isEnabled(), true);
+    await input.setInputFiles({ name: "empty." + kind, mimeType: "", buffer: Buffer.alloc(0) });
+    assert.equal(await page.locator("#error").isVisible(), true);
+    assert.equal(await page.locator("#continue").isEnabled(), false);
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await page.locator("#" + kind + "-name").textContent(), "Drop a file or click to choose");
+    assert.equal(await page.locator("#" + other + "-name").textContent(), sampleFiles[other].split("/").at(-1));
+    await input.setInputFiles(sampleFiles[kind]);
+    assert.equal(await page.locator("#continue").isEnabled(), true);
+    assert.equal(await page.locator("#error").isVisible(), false);
+  }
   await page
     .locator("#pdf-input")
     .setInputFiles("web/assets/example-catalog.pdf");
