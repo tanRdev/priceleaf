@@ -463,6 +463,29 @@ export async function review(
         result.needsBounds = true;
         fail("Multiple price fields share this baseline. Set explicit price bounds for this product.");
       }
+      // The sheet may omit neighboring product codes entirely. Crossing an
+      // unknown same-baseline field must not silently select that neighbor's
+      // price just because it happens to be the sole old-price match.
+      const crossesAmbiguousFields = (item) => {
+        const target = item.transform[4] + item.width / 2;
+        const fields = items.filter((field) => {
+          if (field === item || !sameBaseline(field) || pricePattern.test(field.str.trim())) return false;
+          const center = field.transform[4] + field.width / 2;
+          return center > Math.min(ownCenter, target) &&
+            center < Math.max(ownCenter, target);
+        });
+        if (fields.length !== 1) return fields.length > 1;
+        // A single ordinary multi-word description is common in a catalog.
+        // A lone token, all-caps identifier, or more than one distinct field
+        // is ambiguous without explicit confirmation of the price region.
+        const text = fields[0].str.trim().replace(/\s+/g, " ");
+        return !(/^[\p{L}]+(?: [\p{L}]+)+$/u.test(text) && /\p{Ll}/u.test(text));
+      };
+      if (!hasBounds && candidates.some((index) => crossesAmbiguousFields(items[index]))) {
+        result.needsBounds = true;
+        result.candidates = [];
+        fail("Intervening text fields make this price ambiguous. Check the product and set explicit price bounds.");
+      }
       const position =
         candidates.length === 1 ? candidates[0] : choices.get(index);
       if (!candidates.includes(position))

@@ -40,7 +40,7 @@ NL-002,12.00,14.00
 NL-003,8.50,9.25
 ```
 
-When multiple price fields share a horizontal baseline, Priceleaf cannot safely infer that a single old-price match belongs to your product. It flags the record unless you explicitly select the intended field or supply unambiguous `price_left` and `price_right` values in PDF points. Those are the horizontal edges of the price you want changed. It will not match across a neighboring product code known from the sheet, even if that product was skipped. Always confirm the selected field in the preview, especially when not all catalog codes appear in the sheet.
+When multiple price fields share a horizontal baseline, Priceleaf cannot safely infer that a single old-price match belongs to your product. It flags the record unless you explicitly select the intended field or supply unambiguous `price_left` and `price_right` values in PDF points. Those are the horizontal edges of the price you want changed. It will not match across a neighboring product code known from the sheet, even if that product was skipped. A sole matching price can still be ambiguous when multiple intervening text fields or an identifier-like field separate it from the product code; Priceleaf requires explicit bounds in these cases too. A single ordinary multi-word description is treated as a conventional catalog layout, not proof of product association. Always confirm the selected field in the preview, especially when not all catalog codes appear in the sheet.
 
 ## Develop
 

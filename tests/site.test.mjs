@@ -159,6 +159,9 @@ test("catalog review and export stay in the browser", async (t) => {
     ["SKU-B", 300, 700], ["12.00", 450, 700],
     ["SKU-C", 30, 600], ["22.00", 145, 600],
     ["SKU-D", 30, 500], ["4.00", 145, 500], ["In stock", 180, 500],
+    ["SKU-E", 30, 400], ["Out of stock", 145, 400], ["SKU-F", 300, 400], ["11.00", 450, 400],
+    ["SKU-G", 30, 300], ["SKU-H", 300, 300], ["15.00", 450, 300],
+    ["SKU-I", 30, 200], ["Widget", 145, 200], ["16.00", 450, 200],
   ]) catalogPage.drawText(text, { x, y, font, size: 12 });
   untouched.drawText("Unchanged page", { x: 30, y: 700, font, size: 12 });
   const fixtureBytes = Buffer.from(await fixture.save({ useObjectStreams: false }));
@@ -236,6 +239,38 @@ test("catalog review and export stay in the browser", async (t) => {
   await page.getByRole("button", { name: "Verify and prepare PDF" }).click();
   await page.getByText("A new price does not fit in its original space.").waitFor();
   assert.equal(await page.locator("#pdf-download").getAttribute("href"), null);
+
+  // The only matching price on a baseline can still belong to an unknown
+  // neighboring product (including a row whose first product is out of stock).
+  // Never export such a match by default; let the user review explicit bounds.
+  for (const csv of [
+    "sku,old_price,new_price\nSKU-E,11.00,12.50\n",
+    "sku,old_price,new_price\nSKU-G,15.00,16.50\n",
+  ]) {
+    await startReview(csv);
+    await page.getByText("0 of 1 changes ready").waitFor({ timeout: 4000 });
+    await page.getByText(/Intervening text fields make this price ambiguous/).waitFor();
+    assert.equal(await page.locator("#verify").isEnabled(), false);
+    assert.equal(await page.locator("#pdf-download").getAttribute("href"), null);
+  }
+
+  // A genuine direct match to the neighboring code still works.
+  await startReview("sku,old_price,new_price\nSKU-F,11.00,12.50\n");
+  await page.getByText("1 of 1 changes ready").waitFor();
+  const neighbor = structuredClone(before);
+  neighbor[0].find((item) => item.text === "11.00").text = "12.50";
+  assert.deepEqual(await exportFile(), neighbor);
+
+  // One-word product descriptions also get conservative treatment if they
+  // cannot be distinguished from codes. Explicit selection preserves usability.
+  await startReview("sku,old_price,new_price\nSKU-I,16.00,17.00\n");
+  await page.getByText("0 of 1 changes ready").waitFor();
+  await page.getByRole("combobox", { name: "Price field to bound" }).selectOption({ label: await page.getByRole("option", { name: /^16\.00 ·/ }).textContent() });
+  await page.getByRole("button", { name: "Use selected price bounds" }).click();
+  await page.getByText("1 of 1 changes ready").waitFor();
+  const explicit = structuredClone(before);
+  explicit[0].find((item) => item.text === "16.00").text = "17.00";
+  assert.deepEqual(await exportFile(), explicit);
 
   // Same operation with explicit visual selection rather than editing the CSV.
   await startReview("sku,old_price,new_price\nSKU-A,17.00,18.00\n");
